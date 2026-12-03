@@ -45,16 +45,18 @@ Home Assistant instead.
   being sent when the connection breaks are the exception: they're retried
   as described under "Stay Connected" below, so they may change the volume
   up to about a minute late.
-- Reads the battery internally every 10 minutes as a lightweight connection
-  check, serialized against button presses. The value is deliberately not
-  exposed as a Home Assistant entity.
+- While Stay Connected is on, reads the battery internally every 10 minutes
+  as a lightweight connection check, serialized against button presses.
+  The value is deliberately not exposed as a Home Assistant entity, and a
+  failed check is logged only at debug level, as the BTR5 being off or out
+  of range is normal.
 - Adds a "Stay Connected" switch (under the device's Configuration
   section), on by default. Its value is stored in the config entry, so an
   integration reload or Home Assistant restart does not reset it. Turning
   it on, or starting Home Assistant with it on, opens one Bluetooth
   connection and keeps it open; if the BTR5 doesn't answer at first, the
   connection is retried for about 30 seconds. While on, button presses and
-  battery polls reuse that connection instead of doing a fresh SDP
+  connection checks reuse that connection instead of doing a fresh SDP
   discovery + RFCOMM handshake each time, so responses are near-instant.
   The held connection also keeps the BTR5 from turning itself off when
   idle, even when it isn't connected over USB, so on battery it keeps
@@ -68,12 +70,12 @@ Home Assistant instead.
   step the BTR5 didn't acknowledge isn't sent again, so the volume may
   fall a step short (a warning is logged) but never overshoots. A command
   the BTR5 rejects isn't retried. The internal battery read tries once and
-  leaves reconnecting to the next press or poll. Turning the switch off,
+  leaves reconnecting to the next press or check. Turning the switch off,
   unloading the integration, or stopping Home Assistant ends the retries
   at once; an action already under way still finishes, without them.
-  There's no background health-check between actions; a dead connection
-  is only noticed (and then repaired) the next time something tries to
-  use it.
+  Apart from the 10-minute battery read, nothing checks the connection
+  between actions: a dead one is noticed only when a press or that read
+  uses it.
 - Adds a "Connection Status" diagnostic sensor reporting one of
   **One-time** (Stay Connected is off — every action uses its own
   fresh connection), **Disconnected**, **Connecting…**, or **Connected**
@@ -114,15 +116,16 @@ Home Assistant instead.
 
 ## Installation
 
-1. In **Settings → Marketplace** (HACS before Home Assistant 2026.11), add
-   this repository as a custom repository (category: Integration).
-2. Install "FiiO BTR5 USB DAC Remote" from there.
-3. Restart Home Assistant.
-4. If Home Assistant's Bluetooth integration is set up, the BTR5 usually
+1. In **Settings → Marketplace** (HACS before Home Assistant 2026.11),
+   search for "FiiO BTR5 USB DAC Remote" and install it.
+   - Not listed? Add `https://github.com/WFLM/ha-fiio-btr5-usb-dac-remote`
+     as a custom repository (category: Integration) and install it from there.
+2. Restart Home Assistant.
+3. If Home Assistant's Bluetooth integration is set up, the BTR5 usually
    shows up by itself as discovered in Settings → Devices & Services: click
    **Add**. Otherwise, Add Integration → "FiiO BTR5 USB DAC Remote" lists
    the BTR5s found nearby.
-5. If yours isn't found, choose "Enter the MAC address" and enter the
+4. If yours isn't found, choose "Enter the MAC address" and enter the
    BTR5's Bluetooth MAC address (format `AA:BB:CC:DD:EE:FF`). If you don't
    already know it, find it from the same host that will run this
    integration:
@@ -133,7 +136,7 @@ Home Assistant instead.
    bluetoothctl scan off
    ```
    The address on that line is the MAC address to enter.
-6. Home Assistant will discover the BTR5's GAIA RFCOMM channel and do a
+5. Home Assistant will discover the BTR5's GAIA RFCOMM channel and do a
    one-time battery-read connectivity check before saving.
 
 ## Troubleshooting

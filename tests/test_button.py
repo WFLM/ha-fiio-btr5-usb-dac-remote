@@ -294,6 +294,8 @@ async def test_presses_held_up_by_a_send_from_before_a_reload_expire(hass, monke
     await hass.async_block_till_done()
 
     assert calls == [["up"]]
+    (dropped,) = [r.getMessage() for r in caplog.records if "Dropped 1" in r.getMessage()]
+    assert "still busy with an earlier session" in dropped
 
 
 async def test_removing_one_button_keeps_the_presses_on_the_other(hass, monkeypatch):

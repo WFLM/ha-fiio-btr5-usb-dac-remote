@@ -7,11 +7,11 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import gaia
 from .const import CONF_STAY_CONNECTED, DEFAULT_STAY_CONNECTED, DEFAULT_TIMEOUT, DOMAIN
+from .entity import Btr5Entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -23,11 +23,11 @@ async def async_setup_entry(
     async_add_entities([Btr5StayConnectedSwitch(entry, mac, hass.data[DOMAIN][entry.entry_id])])
 
 
-class Btr5StayConnectedSwitch(SwitchEntity):
+class Btr5StayConnectedSwitch(Btr5Entity, SwitchEntity):
     """Keep one Bluetooth connection open instead of one per action.
 
     Turned on, it connects in the background, retrying for a while; button
-    presses and battery polls then use that link and reconnect it when it
+    presses and connection checks then use that link and reconnect it when it
     breaks. See PersistentConnection in gaia.py.
     """
 
@@ -35,20 +35,13 @@ class Btr5StayConnectedSwitch(SwitchEntity):
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, entry: ConfigEntry, mac: str, data: dict) -> None:
+        super().__init__(entry, "stay_connected", "Stay Connected")
         self._entry = entry
         self._mac = mac
         # Kept after the entry unloads, when hass.data no longer has it.
         self._data = data
-        self._attr_name = "Stay Connected"
-        self._attr_unique_id = f"{entry.entry_id}_stay_connected"
         self._attr_is_on = entry.options.get(
             CONF_STAY_CONNECTED, DEFAULT_STAY_CONNECTED
-        )
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, mac)},
-            name="FiiO BTR5",
-            manufacturer="FiiO",
-            model="BTR5 2021",
         )
         self._connect_task: asyncio.Task | None = None
         # Asked to connect while a connect was under way.

@@ -1,3 +1,5 @@
+import pytest
+
 from custom_components.btr5.gaia import GaiaFrame, GaiaStreamParser
 
 
@@ -67,7 +69,7 @@ def test_parse_sdp_gaia_channel_raises_when_missing():
 def test_discover_gaia_channel_uses_sdptool_and_parses_result(monkeypatch):
     captured_args = {}
 
-    def fake_run(args, capture_output, text, timeout, check):
+    def fake_run(args, **kwargs):
         captured_args["args"] = args
         return gaia.subprocess.CompletedProcess(args, 0, stdout=_SAMPLE_SDP_OUTPUT, stderr="")
 
@@ -76,16 +78,33 @@ def test_discover_gaia_channel_uses_sdptool_and_parses_result(monkeypatch):
     assert captured_args["args"] == ["sdptool", "search", "--bdaddr", "00:00:5E:00:53:01", "SP"]
 
 
-def test_discover_gaia_channel_raises_on_nonzero_exit(monkeypatch):
-    def fake_run(args, capture_output, text, timeout, check):
-        return gaia.subprocess.CompletedProcess(args, 1, stdout="", stderr="no such device")
+def test_discover_gaia_channel_error_gives_sdptools_exit_code_and_output_on_one_line(monkeypatch):
+    def fake_run(args, **kwargs):
+        return gaia.subprocess.CompletedProcess(
+            args,
+            255,
+            stdout="Searching for SP on 00:00:5E:00:53:01 ...\nService Search failed: Connection timed out\n",
+            stderr="a warning\n",
+        )
 
     monkeypatch.setattr(gaia.subprocess, "run", fake_run)
-    try:
+    with pytest.raises(gaia.GaiaDiscoveryError) as excinfo:
         gaia.discover_gaia_channel("00:00:5E:00:53:01")
-        assert False, "expected GaiaDiscoveryError"
-    except gaia.GaiaDiscoveryError:
-        pass
+    assert str(excinfo.value) == (
+        "sdptool exited with code 255: Searching for SP on 00:00:5E:00:53:01 ...; "
+        "Service Search failed: Connection timed out; a warning"
+    )
+
+
+def test_discover_gaia_channel_reads_sdptool_output_that_isnt_utf8(monkeypatch):
+    output = b"Service Name: Caf\xe9\nChannel: 3\n\n" + _SAMPLE_SDP_OUTPUT.encode()
+
+    def fake_run(args, **kwargs):
+        stdout = output.decode(errors=kwargs.get("errors", "strict"))
+        return gaia.subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(gaia.subprocess, "run", fake_run)
+    assert gaia.discover_gaia_channel("00:00:5E:00:53:01") == 14
 
 
 from unittest.mock import MagicMock
@@ -472,24 +491,24 @@ def test_send_volume_steps_persistent_aware_with_none_delegates_to_ephemeral(mon
     assert calls == [("mac", ["up"] * 4)]
 
 
-def test_read_battery_persistent_aware_reuses_open_transport():
+def test_read_battery_over_held_link_reuses_open_transport():
     transport = ScriptedTransport([bytes.fromhex("ff010002000a8414004b")])
     persistent = gaia.PersistentConnection("mac")
     persistent.transport = transport
 
-    battery = gaia.read_battery_persistent_aware(persistent, "mac", timeout=1.0)
+    battery = gaia.read_battery_over_held_link(persistent, timeout=1.0)
 
     assert battery == 0x4B
     assert persistent.transport is transport
 
 
-def test_read_battery_persistent_aware_reconnects_when_not_yet_open(monkeypatch):
+def test_read_battery_over_held_link_reconnects_when_not_yet_open(monkeypatch):
     transport = ScriptedTransport([bytes.fromhex("ff010002000a8414004b")])
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 5)
     monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: transport)
     persistent = gaia.PersistentConnection("mac")
 
-    assert gaia.read_battery_persistent_aware(persistent, "mac", timeout=1.0) == 0x4B
+    assert gaia.read_battery_over_held_link(persistent, timeout=1.0) == 0x4B
     assert persistent.transport is transport
 
 
@@ -508,22 +527,26 @@ def test_a_failed_battery_read_drops_the_link_without_retrying(monkeypatch):
     persistent.transport = BrokenTransport()
 
     with pytest.raises(gaia.GaiaConnectError):
-        gaia.read_battery_persistent_aware(persistent, "mac", timeout=1.0)
+        gaia.read_battery_over_held_link(persistent, timeout=1.0)
 
     assert discover_calls == []
     assert persistent.transport is None
 
 
-def test_read_battery_persistent_aware_with_none_delegates_to_ephemeral(monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 33)
-    assert gaia.read_battery_persistent_aware(None, "mac", timeout=1.0) == 33
+def test_read_battery_over_held_link_once_stopped_doesnt_connect(monkeypatch):
+    discovers = []
+    monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: discovers.append(1) or 5)
+    persistent = gaia.PersistentConnection("mac")
+    persistent.stop()
+
+    with pytest.raises(gaia.GaiaCancelledError):
+        gaia.read_battery_over_held_link(persistent, timeout=1.0)
+    assert discovers == []
 
 
 import threading
 import time
 from types import SimpleNamespace
-
-import pytest
 
 _VOLUME_ACK = bytes.fromhex("ff010001000a821f00")
 

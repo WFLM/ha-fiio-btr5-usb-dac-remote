@@ -154,13 +154,20 @@ def discover_gaia_channel(mac: str, timeout: float = 10.0) -> int:
             ["sdptool", "search", "--bdaddr", mac, "SP"],
             capture_output=True,
             text=True,
+            # A device's service names aren't always in UTF-8.
+            errors="replace",
             timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GaiaDiscoveryError(f"sdptool failed to run: {exc}") from exc
     if result.returncode != 0:
-        raise GaiaDiscoveryError(f"sdptool exited with an error: {result.stderr.strip()}")
+        # sdptool prints its reason ("Host is down") on stdout.
+        lines = (line.strip() for line in f"{result.stdout}\n{result.stderr}".splitlines())
+        output = "; ".join(line for line in lines if line)
+        raise GaiaDiscoveryError(
+            f"sdptool exited with code {result.returncode}" + (f": {output}" if output else "")
+        )
     return parse_sdp_gaia_channel(result.stdout)
 
 
@@ -320,9 +327,9 @@ class PersistentConnection:
 
     Only the holder of the entry's lock uses the link. ``stop()``, when Stay
     Connected is turned off, and ``resume()``, when it's turned back on
-    before the link is closed, may be called from any thread. An action
-    under way when it stops finishes without retries; later ones close the
-    link and use one-off connections.
+    before the link is closed, may be called from any thread. A volume
+    command under way when it stops finishes without retries; later ones
+    close the link and use one-off connections.
     """
 
     STATUS_DISCONNECTED = "disconnected"
@@ -527,16 +534,19 @@ def _send_volume_steps_persistent_aware(
         raise
 
 
-def read_battery_persistent_aware(
-    persistent: PersistentConnection | None, mac: str, timeout: float
-) -> int:
-    with _one_session_at_a_time(mac):
-        persistent = _in_use(persistent)
-        if persistent is None:
-            return read_battery(mac, timeout)
+def read_battery_over_held_link(persistent: PersistentConnection, timeout: float) -> int:
+    """Read the battery over the Stay Connected link, as a check of it.
 
-        # A single attempt: the next poll or button press reconnects, and a
+    Raises GaiaCancelledError, without connecting, once Stay Connected is off:
+    nothing would use a one-off read.
+    """
+    with _one_session_at_a_time(persistent.mac):
+        # A single attempt: the next check or button press reconnects, and a
         # retry loop would keep presses waiting while the BTR5 is off.
         return _run_persistent_with_retries(
-            persistent, timeout, lambda transport: read_battery_over_transport(transport, timeout), 1
+            persistent,
+            timeout,
+            lambda transport: read_battery_over_transport(transport, timeout),
+            1,
+            unless_stopped=True,
         )

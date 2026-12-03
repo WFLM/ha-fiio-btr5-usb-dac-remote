@@ -35,8 +35,7 @@ def _entity_id(hass, entry, domain, key):
     return entity_id
 
 
-async def test_step_size_number_defaults_and_is_config_category(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
+async def test_step_size_number_defaults_and_is_config_category(hass):
     entry = await _setup_entry(hass)
 
     entity_id = _entity_id(hass, entry, "number", "step_size")
@@ -48,8 +47,7 @@ async def test_step_size_number_defaults_and_is_config_category(hass, monkeypatc
     assert registry_entry.entity_category == EntityCategory.CONFIG
 
 
-async def test_debounce_seconds_number_defaults_and_is_config_category(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
+async def test_debounce_seconds_number_defaults_and_is_config_category(hass):
     entry = await _setup_entry(hass)
 
     entity_id = _entity_id(hass, entry, "number", "debounce_seconds")
@@ -61,8 +59,7 @@ async def test_debounce_seconds_number_defaults_and_is_config_category(hass, mon
     assert registry_entry.entity_category == EntityCategory.CONFIG
 
 
-async def test_setting_step_size_persists_to_config_entry_options_as_int(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
+async def test_setting_step_size_persists_to_config_entry_options_as_int(hass):
     entry = await _setup_entry(hass)
     entity_id = _entity_id(hass, entry, "number", "step_size")
 
@@ -75,8 +72,7 @@ async def test_setting_step_size_persists_to_config_entry_options_as_int(hass, m
     assert float(hass.states.get(entity_id).state) == 5
 
 
-async def test_setting_debounce_seconds_persists_to_config_entry_options_as_float(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
+async def test_setting_debounce_seconds_persists_to_config_entry_options_as_float(hass):
     entry = await _setup_entry(hass)
     entity_id = _entity_id(hass, entry, "number", "debounce_seconds")
 
@@ -90,7 +86,6 @@ async def test_setting_debounce_seconds_persists_to_config_entry_options_as_floa
 
 async def test_button_press_uses_the_number_entities_current_values(hass, monkeypatch):
     calls = []
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(
         gaia,
         "send_volume_steps",
@@ -121,3 +116,14 @@ async def test_button_press_uses_the_number_entities_current_values(hass, monkey
     await hass.async_block_till_done()
 
     assert calls == [["up"] * 4]
+
+
+async def test_a_fractional_step_size_is_rounded(hass):
+    entry = await _setup_entry(hass)
+    entity_id = _entity_id(hass, entry, "number", "step_size")
+
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": entity_id, "value": 2.7}, blocking=True
+    )
+
+    assert entry.options["step_size"] == 3

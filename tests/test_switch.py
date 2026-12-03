@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import threading
 from datetime import timedelta
 
@@ -9,11 +10,13 @@ from homeassistant.helpers.entity_component import async_update_entity
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    async_fire_time_changed,
     async_fire_time_changed_exact,
 )
 
 from custom_components.btr5 import gaia
 from custom_components.btr5.const import (
+    BATTERY_POLL_INTERVAL_MINUTES,
     CONF_STAY_CONNECTED,
     DEFAULT_DEBOUNCE_SECONDS,
     DOMAIN,
@@ -73,7 +76,6 @@ def _button_entity_id(hass, entry, direction):
 
 
 async def test_switch_is_on_by_default(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
     monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: transport)
@@ -90,8 +92,7 @@ async def test_switch_is_on_by_default(hass, monkeypatch):
     assert registry_entry.entity_category == EntityCategory.CONFIG
 
 
-async def test_switch_respects_persisted_off_preference(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
+async def test_switch_respects_persisted_off_preference(hass):
     entry = await _setup_entry(hass)
 
     state = hass.states.get(_switch_entity_id(hass, entry))
@@ -101,7 +102,6 @@ async def test_switch_respects_persisted_off_preference(hass, monkeypatch):
 
 
 async def test_turn_on_opens_and_caches_a_persistent_connection(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     opens = []
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
@@ -123,7 +123,6 @@ async def test_turn_on_opens_and_caches_a_persistent_connection(hass, monkeypatc
 
 
 async def test_turn_on_failure_keeps_preference_enabled(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_DELAY_SECONDS", 0)
 
     def failing_discover(mac, timeout):
@@ -146,7 +145,6 @@ async def test_turn_on_failure_keeps_preference_enabled(hass, monkeypatch):
 
 
 async def test_turn_off_closes_and_clears_the_persistent_connection(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
     monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: transport)
@@ -168,7 +166,6 @@ async def test_turn_off_closes_and_clears_the_persistent_connection(hass, monkey
 
 
 async def test_enabled_preference_survives_entry_reload(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     transports = []
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
 
@@ -198,7 +195,6 @@ async def test_enabled_preference_survives_entry_reload(hass, monkeypatch):
 
 
 async def test_button_press_reuses_the_persistent_connection_without_rediscovering(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     discover_calls = []
     transport = FakeTransport()
     monkeypatch.setattr(
@@ -239,9 +235,15 @@ def _switch_service(hass, service, entity_id):
     )
 
 
-# Meanwhile a button press holds the lock, and a battery poll waits for it.
+# The check runs as a background task.
+def _check_connection(hass):
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(minutes=BATTERY_POLL_INTERVAL_MINUTES, seconds=1)
+    )
+
+
+# Meanwhile a button press holds the lock, and a connection check waits for it.
 async def test_switching_off_and_on_quickly_keeps_the_same_link(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     opens = []
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
@@ -256,7 +258,7 @@ async def test_switching_off_and_on_quickly_keeps_the_same_link(hass, monkeypatc
 
     await lock.acquire()
     try:
-        poll = hass.async_create_task(data["battery_coordinator"].async_refresh())
+        _check_connection(hass)
         await _until(lambda: lock._waiters)
         turn_off = _switch_service(hass, "turn_off", entity_id)
         await _until(lambda: persistent.stopped)
@@ -264,7 +266,7 @@ async def test_switching_off_and_on_quickly_keeps_the_same_link(hass, monkeypatc
         await _until(lambda: not persistent.stopped)
     finally:
         lock.release()
-    await asyncio.gather(poll, turn_off, turn_on)
+    await asyncio.gather(turn_off, turn_on)
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert hass.states.get(entity_id).state == "on"
@@ -275,9 +277,7 @@ async def test_switching_off_and_on_quickly_keeps_the_same_link(hass, monkeypatc
     assert not transport.closed
 
 
-# A second link to the BTR5's channel would fail while the first is open.
-async def test_a_poll_waiting_at_turn_off_closes_the_link_before_its_own(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
+async def test_a_check_waiting_at_turn_off_doesnt_use_the_btr5(hass, monkeypatch):
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
     monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: transport)
@@ -289,17 +289,11 @@ async def test_a_poll_waiting_at_turn_off_closes_the_link_before_its_own(hass, m
     data = hass.data[DOMAIN][entry.entry_id]
     persistent = data["persistent"]
     lock = data["lock"]
-    closed_before_reading = []
-
-    def read_battery(mac, timeout):
-        closed_before_reading.append(transport.closed)
-        return 50
-
-    monkeypatch.setattr(gaia, "read_battery", read_battery)
+    written = list(transport.written)
 
     await lock.acquire()
     try:
-        poll = hass.async_create_task(data["battery_coordinator"].async_refresh())
+        _check_connection(hass)
         await _until(lambda: lock._waiters)
         turn_off = _switch_service(hass, "turn_off", entity_id)
         await _until(lambda: persistent.stopped)
@@ -307,15 +301,66 @@ async def test_a_poll_waiting_at_turn_off_closes_the_link_before_its_own(hass, m
         assert hass.states.get(status_id).state == "one_time"
     finally:
         lock.release()
-    await asyncio.gather(poll, turn_off)
+    await turn_off
+    await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert closed_before_reading == [True]
+    assert transport.written == written
+    assert transport.closed
     assert "persistent" not in data
+
+
+async def test_the_held_link_is_checked_under_the_entry_lock(hass, monkeypatch):
+    monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
+    monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: FakeTransport())
+    entry = await _setup_entry(hass, stay_connected=True)
+    data = hass.data[DOMAIN][entry.entry_id]
+    checks = []
+    monkeypatch.setattr(
+        gaia,
+        "read_battery_over_held_link",
+        lambda persistent, timeout: checks.append((persistent, data["lock"].locked())),
+    )
+
+    _check_connection(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert checks == [(data["persistent"], True)]
+
+
+async def test_theres_no_check_while_stay_connected_is_off(hass, monkeypatch):
+    discovers = []
+    monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: discovers.append(1) or 7)
+    await _setup_entry(hass)
+
+    _check_connection(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert discovers == []
+
+
+async def test_a_failed_check_tries_once_and_logs_at_debug_level(hass, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
+    monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: FakeTransport())
+    entry = await _setup_entry(hass, stay_connected=True)
+    attempts = []
+
+    def btr5_is_off(mac, timeout):
+        attempts.append(1)
+        raise gaia.GaiaDiscoveryError("Host is down")
+
+    monkeypatch.setattr(gaia, "discover_gaia_channel", btr5_is_off)
+    hass.data[DOMAIN][entry.entry_id]["persistent"].close()
+
+    _check_connection(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert len(attempts) == 1
+    assert [r.levelname for r in caplog.records if "Host is down" in r.getMessage()] == ["DEBUG"]
 
 
 # After a restart the BTR5 may not answer for a few seconds.
 async def test_the_first_connection_is_retried_until_the_btr5_answers(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_DELAY_SECONDS", 0)
     transport = FakeTransport()
     failures = [gaia.GaiaDiscoveryError("host is down")] * 2
@@ -337,7 +382,6 @@ async def test_the_first_connection_is_retried_until_the_btr5_answers(hass, monk
 
 def _btr5_off(monkeypatch):
     """Make every connection attempt fail, with a long pause between them."""
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_DELAY_SECONDS", 60)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_WINDOW_SECONDS", 600)
     attempts = []
@@ -377,15 +421,16 @@ async def test_unloading_ends_the_connection_retries(hass, monkeypatch):
 
 
 async def test_setup_with_stay_connected_opens_only_the_held_link(hass, monkeypatch):
-    one_off_reads = []
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: one_off_reads.append(mac) or 50)
+    opens = []
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
-    monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: transport)
+    monkeypatch.setattr(
+        gaia, "open_rfcomm_socket", lambda mac, channel, timeout: (opens.append(1), transport)[1]
+    )
 
     entry = await _setup_entry(hass, stay_connected=True)
 
-    assert one_off_reads == []
+    assert len(opens) == 1
     assert hass.data[DOMAIN][entry.entry_id]["persistent"].transport is transport
 
 
@@ -393,7 +438,6 @@ async def test_setup_with_stay_connected_opens_only_the_held_link(hass, monkeypa
 async def test_turning_stay_connected_on_again_checks_a_live_link_without_reconnecting(
     hass, monkeypatch
 ):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     opens = []
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
@@ -422,7 +466,6 @@ class DeadAfterSetupTransport(FakeTransport):
 
 # As when the BTR5 was power-cycled with no press or poll since.
 async def test_turning_stay_connected_on_again_reconnects_a_dead_link(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_DELAY_SECONDS", 0)
     links = [DeadAfterSetupTransport(), FakeTransport()]
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
@@ -443,7 +486,6 @@ async def test_turning_stay_connected_on_again_reconnects_a_dead_link(hass, monk
 
 # As from an automation once the BTR5 is plugged in.
 async def test_turning_stay_connected_on_again_reconnects_a_link_that_is_down(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_ATTEMPTS", 1)
     transport = FakeTransport()
     btr5_on = []
@@ -469,7 +511,6 @@ async def test_turning_stay_connected_on_again_reconnects_a_link_that_is_down(ha
 
 
 async def test_turning_stay_connected_on_while_connecting_doesnt_queue_another(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     transport = FakeTransport()
     discovering, release = threading.Event(), threading.Event()
 
@@ -495,7 +536,6 @@ async def test_turning_stay_connected_on_while_connecting_doesnt_queue_another(h
 
 # As when a script in restart mode is restarted meanwhile.
 async def test_a_turn_off_cancelled_while_waiting_still_closes_the_link(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     transport = FakeTransport()
     monkeypatch.setattr(gaia, "discover_gaia_channel", lambda mac, timeout: 7)
     monkeypatch.setattr(gaia, "open_rfcomm_socket", lambda mac, channel, timeout: transport)
@@ -521,7 +561,6 @@ async def test_a_turn_off_cancelled_while_waiting_still_closes_the_link(hass, mo
 
 # Its stop event has come and gone, so nothing would end the retries.
 async def test_no_connection_is_started_while_home_assistant_stops(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     discover_calls = []
     monkeypatch.setattr(
         gaia, "discover_gaia_channel", lambda mac, timeout: discover_calls.append(1) or 7
@@ -542,7 +581,6 @@ async def test_no_connection_is_started_while_home_assistant_stops(hass, monkeyp
 
 
 async def test_a_failed_check_of_the_link_is_logged_as_such(hass, monkeypatch, caplog):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_ATTEMPTS", 1)
 
     def btr5_off(mac, timeout):
@@ -566,7 +604,6 @@ async def test_a_failed_check_of_the_link_is_logged_as_such(hass, monkeypatch, c
 async def test_switching_off_and_on_while_connecting_adds_at_most_one_round(
     hass, monkeypatch, caplog
 ):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_ATTEMPTS", 3)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_DELAY_SECONDS", 0)
     attempts = []
@@ -599,7 +636,6 @@ async def test_switching_off_and_on_while_connecting_adds_at_most_one_round(
 
 
 async def test_turned_back_on_as_connecting_gives_up_it_connects_after_all(hass, monkeypatch):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     transport = FakeTransport()
     discovering, release = threading.Event(), threading.Event()
 
@@ -642,7 +678,6 @@ async def test_turned_back_on_as_connecting_gives_up_it_connects_after_all(hass,
 
 # An automation turning it on as the BTR5 comes back, during the last attempt.
 async def test_turning_on_during_a_failing_connect_tries_again(hass, monkeypatch, caplog):
-    monkeypatch.setattr(gaia, "read_battery", lambda mac, timeout: 50)
     monkeypatch.setattr(gaia, "PERSISTENT_RECONNECT_ATTEMPTS", 1)
     discovering, release = threading.Event(), threading.Event()
     attempts = []

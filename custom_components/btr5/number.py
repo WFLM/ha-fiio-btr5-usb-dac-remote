@@ -4,49 +4,35 @@ from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_STEP_SIZE,
-    DOMAIN,
     MAX_DEBOUNCE_SECONDS,
     MAX_STEP_SIZE,
     MIN_DEBOUNCE_SECONDS,
     MIN_STEP_SIZE,
 )
+from .entity import Btr5Entity
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    mac = entry.data["mac"]
-    async_add_entities(
-        [
-            Btr5StepSizeNumber(entry, mac),
-            Btr5DebounceSecondsNumber(entry, mac),
-        ]
-    )
+    async_add_entities([Btr5StepSizeNumber(entry), Btr5DebounceSecondsNumber(entry)])
 
 
-class _Btr5ConfigNumber(NumberEntity):
+class _Btr5ConfigNumber(Btr5Entity, NumberEntity):
     _attr_entity_category = EntityCategory.CONFIG
     _attr_mode = NumberMode.BOX
 
     _key: str
     _default: float
 
-    def __init__(self, entry: ConfigEntry, mac: str, name: str) -> None:
+    def __init__(self, entry: ConfigEntry, name: str) -> None:
+        super().__init__(entry, self._key, name)
         self._entry = entry
-        self._attr_name = name
-        self._attr_unique_id = f"{entry.entry_id}_{self._key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, mac)},
-            name="FiiO BTR5",
-            manufacturer="FiiO",
-            model="BTR5 2021",
-        )
 
     @property
     def native_value(self) -> float:
@@ -70,11 +56,12 @@ class Btr5StepSizeNumber(_Btr5ConfigNumber):
     _attr_native_step = 1
     _attr_icon = "mdi:stairs"
 
-    def __init__(self, entry: ConfigEntry, mac: str) -> None:
-        super().__init__(entry, mac, "Step Size")
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "Step Size")
 
     def _coerce(self, value: float) -> int:
-        return int(value)
+        # number.set_value doesn't enforce the step of 1.
+        return round(value)
 
 
 class Btr5DebounceSecondsNumber(_Btr5ConfigNumber):
@@ -86,5 +73,5 @@ class Btr5DebounceSecondsNumber(_Btr5ConfigNumber):
     _attr_native_unit_of_measurement = "s"
     _attr_icon = "mdi:timer-outline"
 
-    def __init__(self, entry: ConfigEntry, mac: str) -> None:
-        super().__init__(entry, mac, "Debounce Window")
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "Debounce Window")

@@ -9,7 +9,6 @@ from itertools import groupby
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 
@@ -21,6 +20,7 @@ from .const import (
     DOMAIN,
     MAX_PRESS_DELAY_SECONDS,
 )
+from .entity import Btr5Entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,8 +67,8 @@ async def async_setup_entry(
     entry.async_on_unload(presses.clear)
     async_add_entities(
         [
-            Btr5VolumeButton(entry, mac, "up", "Volume Up", presses),
-            Btr5VolumeButton(entry, mac, "down", "Volume Down", presses),
+            Btr5VolumeButton(entry, "up", "Volume Up", presses),
+            Btr5VolumeButton(entry, "down", "Volume Down", presses),
         ]
     )
 
@@ -141,7 +141,11 @@ class _Presses:
                 else:
                     late += press.steps
             if late:
-                self._log_dropped_as_late(late)
+                _LOGGER.warning(
+                    "Dropped %d BTR5 volume steps that waited over %g seconds for the BTR5",
+                    late,
+                    MAX_PRESS_DELAY_SECONDS,
+                )
             if not steps:
                 return
             # Stay Connected may have been switched while waiting for the lock.
@@ -155,9 +159,8 @@ class _Presses:
                     DEFAULT_TIMEOUT,
                     start_by,
                 )
-            except gaia.GaiaBusyError:
-                # Behind a send from before an integration reload.
-                self._log_dropped_as_late(len(steps))
+            except gaia.GaiaBusyError as exc:
+                _LOGGER.warning("Dropped %d BTR5 volume steps: %s", len(steps), exc)
             except gaia.GaiaError as exc:
                 _LOGGER.error(
                     "Deferred BTR5 volume command (%s) failed: %s",
@@ -174,35 +177,13 @@ class _Presses:
                         dropped,
                     )
 
-    @staticmethod
-    def _log_dropped_as_late(steps: int) -> None:
-        _LOGGER.warning(
-            "Dropped %d BTR5 volume steps that waited over %g seconds for the BTR5",
-            steps,
-            MAX_PRESS_DELAY_SECONDS,
-        )
 
-
-class Btr5VolumeButton(ButtonEntity):
-    def __init__(
-        self,
-        entry: ConfigEntry,
-        mac: str,
-        direction: str,
-        name: str,
-        presses: _Presses,
-    ) -> None:
+class Btr5VolumeButton(Btr5Entity, ButtonEntity):
+    def __init__(self, entry: ConfigEntry, direction: str, name: str, presses: _Presses) -> None:
+        super().__init__(entry, direction, name)
         self._direction = direction
         self._presses = presses
-        self._attr_name = name
-        self._attr_unique_id = f"{entry.entry_id}_{direction}"
         self._attr_icon = _ICONS[direction]
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, mac)},
-            name="FiiO BTR5",
-            manufacturer="FiiO",
-            model="BTR5 2021",
-        )
 
     async def async_press(self) -> None:
         """Queue the press for the debounced flush.
