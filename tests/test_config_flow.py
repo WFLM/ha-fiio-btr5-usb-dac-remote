@@ -3,7 +3,7 @@ import types
 from types import SimpleNamespace
 
 from homeassistant import config_entries
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.btr5 import gaia
 from custom_components.btr5.const import DOMAIN

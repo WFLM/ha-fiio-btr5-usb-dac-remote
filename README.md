@@ -1,173 +1,79 @@
 # FiiO BTR5 USB DAC Remote for Home Assistant
 
-Volume Up / Volume Down buttons for a FiiO BTR5 2021, controlled over
-Bluetooth GAIA/RFCOMM (the same protocol used while the BTR5 is a USB DAC —
-this integration talks to it over its own Bluetooth radio, independently of
-whatever machine has it plugged in over USB).
+Volume Up and Volume Down buttons for a FiiO BTR5 2021 that's plugged into a
+computer as a USB DAC. They change the volume on the BTR5 itself, over
+Bluetooth, so Home Assistant can run on another machine.
 
-This is an independent, community reverse-engineering project. It is not
-affiliated with, endorsed by, or supported by FiiO in any way; "FiiO" and
-"BTR5" are used here only to identify the hardware this integration
-targets.
+I keep the computer's volume at 100% and adjust it on the DAC, but the
+BTR5's own buttons are small and unresponsive. Hence this integration.
 
-## Why this exists
+It works only while the BTR5 is connected over USB and selected as the
+computer's audio output, not while it plays from a Bluetooth source. It
+can't show the volume or set an exact level either: I found no command for
+that, only for stepping up or down.
 
-The BTR5 is used here as a USB DAC/amp for music playback on a computer.
-The common recommendation for a setup like this is to leave the OS's
-volume at 100% and do the actual volume control on the DAC/amp itself, to
-avoid extra digital attenuation on the computer side. In practice, though,
-the BTR5's own physical volume buttons are small and unresponsive — this
-integration exists to control the BTR5's hardware volume remotely from
-Home Assistant instead.
-
-## What this does
-
-- Adds two buttons, "Volume Up" and "Volume Down", that each send one or
-  more relative volume-step commands to the BTR5.
-- Adds two number entities under the device's Configuration section —
-  "Step Size" (1–60, default 1) and "Debounce Window" (0.1–5s, default
-  0.5s) — instead of a separate Options dialog, so they show up right on
-  the BTR5 device page alongside the buttons/sensor/switch.
-- Rapid presses are batched: presses on either button, each within the
-  configured Debounce Window of the one before, are combined into a single
-  Bluetooth session (one connection, one volume-step command per step, in
-  the order pressed) instead of one connection per press. Each press
-  returns immediately in the Home Assistant UI; the BTR5's volume actually
-  changes shortly after your last press in a burst, not necessarily on
-  each individual click. Batching
-  mainly matters with "Stay Connected" off, where each new session costs a
-  fresh SDP discovery + RFCOMM handshake. With "Stay Connected" on, that
-  connection is already open, so you can set the Debounce Window down to
-  its minimum (0.1s) and still get near-instant per-press response.
-  Presses made while a volume command is failing, or that wait over 10
-  seconds for the BTR5 (for example, while Stay Connected reconnects), are
-  dropped rather than changing the volume long after. The presses already
-  being sent when the connection breaks are the exception: they're retried
-  as described under "Stay Connected" below, so they may change the volume
-  up to about a minute late.
-- While Stay Connected is on, reads the battery internally every 10 minutes
-  as a lightweight connection check, serialized against button presses.
-  The value is deliberately not exposed as a Home Assistant entity, and a
-  failed check is logged only at debug level, as the BTR5 being off or out
-  of range is normal.
-- Adds a "Stay Connected" switch (under the device's Configuration
-  section), on by default. Its value is stored in the config entry, so an
-  integration reload or Home Assistant restart does not reset it. Turning
-  it on, or starting Home Assistant with it on, opens one Bluetooth
-  connection and keeps it open; if the BTR5 doesn't answer at first, the
-  connection is retried for about 30 seconds. While on, button presses and
-  connection checks reuse that connection instead of doing a fresh SDP
-  discovery + RFCOMM handshake each time, so responses are near-instant.
-  The held connection also keeps the BTR5 from turning itself off when
-  idle, even when it isn't connected over USB, so on battery it keeps
-  draining it. While the switch
-  is on, any failure on the held connection (for example, the BTR5 was
-  powered off and back on) triggers automatic reconnect attempts — a
-  fresh SDP discovery + RFCOMM handshake, retried with a short pause
-  between attempts; new attempts start for about 30 seconds after the
-  connection breaks. Only after all of those attempts fail does the action
-  surface an error. A retry sends only the volume steps not yet sent: a
-  step the BTR5 didn't acknowledge isn't sent again, so the volume may
-  fall a step short (a warning is logged) but never overshoots. A command
-  the BTR5 rejects isn't retried. The internal battery read tries once and
-  leaves reconnecting to the next press or check. Turning the switch off,
-  unloading the integration, or stopping Home Assistant ends the retries
-  at once; an action already under way still finishes, without them.
-  Apart from the 10-minute battery read, nothing checks the connection
-  between actions: a dead one is noticed only when a press or that read
-  uses it.
-- Adds a "Connection Status" diagnostic sensor reporting one of
-  **One-time** (Stay Connected is off — every action uses its own
-  fresh connection), **Disconnected**, **Connecting…**, or **Connected**
-  (the latter three only apply while Stay Connected is on). It's
-  polled every few seconds, so it may lag the real state briefly.
-
-## What this does not do
-
-- No volume control while the BTR5 plays from a Bluetooth source. It
-  works only while the BTR5 is a USB DAC; see Requirements.
-- No absolute volume readout or set. The BTR5 tracks two *separate* volume
-  values — one for USB/DAC playback, one for Bluetooth/A2DP audio — and this
-  integration only ever controls the USB/DAC one (the same one the volume
-  buttons on the device itself change). No GAIA command was found that
-  reads or sets that USB/DAC value as an absolute number; only relative
-  up/down steps exist.
-
-## Requirements
-
-- Home Assistant with Bluetooth Classic (BR/EDR) access to the host it runs
-  on — if HA runs in Docker, the container needs `network_mode: host` (or
-  equivalent access to the host's Bluetooth adapter).
-- The `sdptool` binary (from BlueZ) must be available **inside the same
-  container/environment that runs Home Assistant** — the integration shells
-  out to it on every connection to find the BTR5's current GAIA RFCOMM
-  channel. The official Home Assistant image includes it (the
-  `bluez-deprecated` package), so Home Assistant Container and Supervised
-  setups have it. Home Assistant OS runs that same image with access to
-  the host's Bluetooth, and its kernel supports RFCOMM, so the integration
-  should work there too, but it hasn't been tested on Home Assistant OS
-  yet.
-- The integration works only while the BTR5 is used as a USB DAC:
-  connected over USB and selected as the computer's audio output (nothing
-  needs to be playing). It can't change the volume while the BTR5 plays
-  from a Bluetooth source. The BTR5 must also be in
-  Bluetooth range of the Home Assistant host, both when adding the
-  integration and when pressing a button.
+This is an unofficial project based on reverse engineering, not affiliated
+with FiiO.
 
 ## Installation
 
+You need:
+
+- A Bluetooth Classic adapter on the Home Assistant host, in range of the
+  BTR5. In Docker, the container needs `network_mode: host`.
+- `sdptool` in the environment Home Assistant runs in. The official image
+  has it. Home Assistant OS uses the same image and should work, but I
+  haven't tested it there.
+
+Connect the BTR5 over USB and select it as the audio output, then:
+
 1. In **Settings → Marketplace** (HACS before Home Assistant 2026.11),
-   search for "FiiO BTR5 USB DAC Remote" and install it.
-   - Not listed? Add `https://github.com/WFLM/ha-fiio-btr5-usb-dac-remote`
-     as a custom repository (category: Integration) and install it from there.
+   search for "FiiO BTR5 USB DAC Remote" and install it. If it isn't listed,
+   add `https://github.com/WFLM/ha-fiio-btr5-usb-dac-remote` as a custom
+   repository (category: Integration).
 2. Restart Home Assistant.
-3. If Home Assistant's Bluetooth integration is set up, the BTR5 usually
-   shows up by itself as discovered in Settings → Devices & Services: click
-   **Add**. Otherwise, Add Integration → "FiiO BTR5 USB DAC Remote" lists
-   the BTR5s found nearby.
-4. If yours isn't found, choose "Enter the MAC address" and enter the
-   BTR5's Bluetooth MAC address (format `AA:BB:CC:DD:EE:FF`). If you don't
-   already know it, find it from the same host that will run this
-   integration:
-   ```bash
-   bluetoothctl scan on
-   # wait for a line naming your BTR5, e.g.:
-   # [NEW] Device 00:00:5E:00:53:01 FiiO BTR5
-   bluetoothctl scan off
-   ```
-   The address on that line is the MAC address to enter.
-5. Home Assistant will discover the BTR5's GAIA RFCOMM channel and do a
-   one-time battery-read connectivity check before saving.
+3. In **Settings → Devices & Services**, the BTR5 usually shows up as
+   discovered. If not, click **Add Integration**, choose "FiiO BTR5 USB DAC
+   Remote" and pick your BTR5 or enter its Bluetooth MAC address.
+
+To find the MAC address, press the BTR5's pairing button (the long one), run
+`bluetoothctl scan on` on the Home Assistant host and look for a line like
+`Device 00:00:5E:00:53:01 FiiO BTR5`.
+
+## Settings
+
+They're on the device page, next to the buttons.
+
+- **Step Size**: volume steps per press, 1 to 60. The default is 1.
+- **Debounce Window**: presses within this time of each other are sent
+  together, 0.1 to 5 seconds. The default is 0.5 seconds. With Stay Connected
+  on, 0.1 works well.
+- **Stay Connected**: keeps the Bluetooth connection open, so presses take
+  effect faster. On by default. It also keeps the BTR5 from turning itself
+  off when idle, which drains the battery if it isn't on USB.
+
+The Connection Status sensor shows the state of that connection, or
+"One-time" when Stay Connected is off. It can say "Connected" for up to 10
+minutes after the BTR5 is gone, until the next check.
+
+If the connection turns out to be broken when you press a button, the
+integration tries to reconnect for about 30 seconds and then sends that
+press, so it can take effect up to a minute late. Other presses that wait
+longer than 10 seconds are dropped, so the volume doesn't jump later.
 
 ## Troubleshooting
 
-First make sure the BTR5 is used as a USB DAC: connected over USB and
-selected as the computer's audio output, not playing from a Bluetooth
-source.
+**The buttons do nothing after the BTR5 was turned off and on.** Turn it on,
+press its pairing button (the long one), and connect it to USB without
+waiting for pairing to finish. Home Assistant doesn't need a restart.
 
-**Buttons show as available but do nothing after the BTR5 has been power
-cycled (turned off and back on).** This does not need a Home Assistant
-restart or an integration reload — fix it on the device itself instead:
+**The log says "Connection refused", even after a power cycle.** If nothing
+else is connected to the BTR5, reset it:
 
-1. Power the BTR5 back on.
-2. Press its Pairing button (the long/oblong button) to put it into
-   Bluetooth pairing mode.
-3. Without waiting for pairing to actually complete, connect the BTR5 to
-   USB.
-
-That's enough to bring the BTR5's Bluetooth radio back into a state this
-integration can talk to again — no action needed on the Home Assistant
-side.
-
-**The BTR5 refuses every connection, even after a power cycle.** The log
-shows "Connection refused" although nothing else is connected to the
-BTR5, and the steps above don't help. Reset the BTR5:
-
-1. If you paired the Home Assistant host with the BTR5 yourself, remove
-   that pairing on the host: `bluetoothctl remove AA:BB:CC:DD:EE:FF`.
-2. Hold the BTR5's Power button for at least 10 seconds. A normal power
-   off and on isn't enough. This seems to reset its Bluetooth settings.
-3. If it still refuses, reset it fully: with the BTR5 on, hold Volume +
-   and Volume − together for about 10 seconds, until it turns off, then
-   turn it back on. This clears its pairing records and settings, so your
-   other devices need pairing again.
+1. If you paired it with the Home Assistant host, remove the pairing there:
+   `bluetoothctl remove AA:BB:CC:DD:EE:FF`.
+2. Hold the power button for at least 10 seconds. Turning it off and on the
+   normal way isn't enough.
+3. If that doesn't help, turn the BTR5 on and hold both volume buttons for
+   about 10 seconds until it turns off, then turn it back on. This is a full
+   reset, so you'll have to pair your other devices again.
